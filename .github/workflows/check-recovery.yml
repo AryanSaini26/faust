@@ -57,7 +57,7 @@ jobs:
             -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
             -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
             -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=true apache/kafka:3.8.1
-          timeout 100 bash -c 'until echo > /dev/tcp/localhost/9092; do sleep 2; done'
+          timeout 100 bash -c 'until docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list; do sleep 2; done'
       - name: Live integration suites
         if: always()
         env:
