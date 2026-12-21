@@ -1,4 +1,4 @@
-name: Faust regression and suite
+name: Test inherit-table-store-options
 on:
   push:
     branches: ['check-*']
@@ -40,4 +40,5 @@ jobs:
       - name: Format and type checks
         if: always()
         run: scripts/check
+
 
