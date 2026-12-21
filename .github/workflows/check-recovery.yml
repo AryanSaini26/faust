@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: 'requirements/**/*.txt'
       - name: Install upstream test dependencies
         run: |
-          pip install -q -r requirements/test.txt -r requirements/extras/ckafka.txt
+          pip install -q -r requirements/test.txt
           pip install -q .
       - name: Reproduce on base and verify fix
         run: |
@@ -43,6 +43,7 @@ jobs:
       - name: Start Kafka and Redis
         if: always()
         run: |
+          pip install -q -r requirements/extras/ckafka.txt
           docker run -d --name redis -p 6379:6379 redis:7-alpine
           docker run -d --name kafka -p 9092:9092 \
             -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
