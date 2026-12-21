@@ -1,0 +1,153 @@
+name: Combined Faust tests on Python 3.12
+on:
+  push:
+    branches: ['check-*']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      USE_CYTHON: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: 'requirements/**/*.txt'
+      - name: Install upstream test dependencies
+        run: |
+          pip install -q -r requirements/test.txt
+          pip install -q .
+      - name: Compile accelerated modules and test all three changes together
+        run: |
+          python setup.py build_ext --inplace > /tmp/build.log
+          FAUST_REQUIRE_CYTHON=1 python -m pytest tests/unit tests/functional tests/integration tests/meticulous tests/regression --tb=short -q --no-cov
+      - name: Start Kafka and Redis
+        if: always()
+        run: |
+          pip install -q -r requirements/extras/ckafka.txt
+          docker run -d --name redis -p 6379:6379 redis:7-alpine
+          docker run -d --name kafka -p 9092:9092 \
+            -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+            -e KAFKA_LISTENERS=PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093 \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://localhost:9092 \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+            -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+            -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+            -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=true apache/kafka:4.0.0
+          timeout 100 bash -c 'until docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list; do sleep 2; done'
+      - name: Live integration suites
+        if: always()
+        env:
+          FAUST_TEST_BROKER: kafka://localhost:9092
+          FAUST_TEST_REDIS: redis://localhost:6379
+        run: python -m pytest tests/integration/broker tests/integration/cache -q --no-cov --tb=short
+      - name: Check empty changelog after deleting all records
+        run: |
+          python - <<'PY'
+          import asyncio
+          from types import SimpleNamespace
+          from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
+          from confluent_kafka import TopicPartition as CTP
+          from confluent_kafka.admin import AdminClient
+          from faust.tables.recovery import Recovery
+          from faust.types import TP
+          async def main():
+              broker = "localhost:9092"
+              topic = "empty-changelog"
+              tp = TopicPartition(topic,0)
+              key = TP(topic,0)
+              async with AIOKafkaProducer(bootstrap_servers=broker) as producer:
+                  for n in range(4):
+                      await producer.send_and_wait(topic, bytes([n]), partition=0)
+                  admin = AdminClient({"bootstrap.servers":broker})
+                  for f in admin.delete_records([CTP(topic,0,4)]).values():
+                      assert f.result(timeout=20).low_watermark == 4
+                  async with AIOKafkaConsumer(bootstrap_servers=broker,group_id=None,enable_auto_commit=False,auto_offset_reset="none") as c:
+                      c.assign([tp])
+                      async def seek_wait(targets):
+                          assert targets == {key:4}
+                          c.seek(tp,targets[key])
+                      async def earliest(*tps):
+                          return await c.beginning_offsets([tp])
+                      async def high(*tps):
+                          return await c.end_offsets([tp])
+                      a=SimpleNamespace(earliest_offsets=earliest,highwaters=high,seek_wait=seek_wait)
+                      r=Recovery(SimpleNamespace(conf=SimpleNamespace(stream_recovery_delay=0)),SimpleNamespace())
+                      r.active_offsets[key]=None
+                      await r._build_highwaters(a,{key},r.active_highwaters,"active")
+                      await r._build_offsets(a,{key},r.active_offsets,"active")
+                      await r._seek_offsets(a,{key},r.active_offsets,"active")
+                      assert not r.need_recovery()
+                      assert not await c.getmany(tp,timeout_ms=1000)
+                      await producer.send_and_wait(topic,b"next",partition=0)
+                      assert (await asyncio.wait_for(c.getone(tp),10)).offset == 4
+                      print("Empty partition [4,4) ready and first append read at 4")
+          asyncio.run(asyncio.wait_for(main(),60))
+          PY
+      - name: Reproduce a latest reset after Kafka deletes the changelog prefix
+        if: always()
+        run: |
+          python - <<'PY'
+          import asyncio
+          from types import SimpleNamespace
+          from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
+          from confluent_kafka import TopicPartition as CTP
+          from confluent_kafka.admin import AdminClient
+          from faust.tables.recovery import Recovery
+          from faust.types import TP
+
+          async def main():
+              broker = "localhost:9092"
+              topic = "test-retained-suffix"
+              tp = TopicPartition(topic, 0)
+              key = TP(topic, 0)
+              async with AIOKafkaProducer(bootstrap_servers=broker) as producer:
+                  for n in range(10):
+                      await producer.send_and_wait(topic, bytes([n]), partition=0)
+              admin = AdminClient({"bootstrap.servers":broker})
+              async with AIOKafkaConsumer(bootstrap_servers=broker, group_id=None, enable_auto_commit=False, auto_offset_reset="latest") as c:
+                  c.assign([tp])
+                  c.seek(tp, 0)
+                  assert [(await c.getone(tp)).offset for _ in range(3)] == [0,1,2]
+                  for f in admin.delete_records([CTP(topic,0,6)]).values():
+                      assert f.result(timeout=20).low_watermark == 6
+                  c.seek(tp, 3)
+                  assert not await c.getmany(tp,timeout_ms=3000)
+                  assert await c.position(tp) == 10
+                  print("Kafka reset offset 3 to 10, retained range [6,10)")
+                  async def earliest(*tps):
+                      return await c.beginning_offsets(tps)
+                  async def seek_wait(targets):
+                      for k,v in targets.items():
+                          c.seek(TopicPartition(*k),v)
+                  async def pos(k):
+                      return await c.position(TopicPartition(*k))
+                  adapter = SimpleNamespace(earliest_offsets=earliest,position=pos,seek_wait=seek_wait)
+                  conf = SimpleNamespace(consumer_auto_offset_reset="latest",stream_recovery_delay=0)
+                  app = SimpleNamespace(consumer=adapter,conf=conf,consumer_generation_id=0)
+                  recovery = Recovery(app,SimpleNamespace())
+                  recovery.in_recovery = True
+                  recovery.active_offsets[key]=2
+                  recovery.active_highwaters[key]=9
+                  assert await recovery._restore_retained_offsets()
+                  assert recovery.need_recovery()
+                  result=[]
+                  while recovery.need_recovery():
+                      message=await asyncio.wait_for(c.getone(tp),5)
+                      result.append(message.offset)
+                      recovery.active_offsets[key]=message.offset
+                  assert result == [6,7,8,9],result
+                  print("Recovered retained records",result)
+          asyncio.run(asyncio.wait_for(main(),60))
+          PY
