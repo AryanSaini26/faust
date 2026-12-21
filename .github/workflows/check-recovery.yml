@@ -57,10 +57,54 @@ jobs:
             -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
             -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
             -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=true apache/kafka:3.8.1
-          timeout 100 bash -c 'until echo > /dev/tcp/localhost/9092; do sleep 2; done'
+          timeout 100 bash -c 'until docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list; do sleep 2; done'
       - name: Live integration suites
         if: always()
         env:
           FAUST_TEST_BROKER: kafka://localhost:9092
           FAUST_TEST_REDIS: redis://localhost:6379
         run: python -m pytest tests/integration/broker tests/integration/cache -q --no-cov --tb=short
+
+      - name: Check empty changelog after deleting all records
+        run: |
+          python - <<'PY'
+          import asyncio
+          from types import SimpleNamespace
+          from aiokafka import AIOKafkaConsumer, AIOKafkaProducer, TopicPartition
+          from confluent_kafka import TopicPartition as CTP
+          from confluent_kafka.admin import AdminClient
+          from faust.tables.recovery import Recovery
+          from faust.types import TP
+          async def main():
+              broker = "localhost:9092"
+              topic = "empty-changelog"
+              tp = TopicPartition(topic,0)
+              key = TP(topic,0)
+              async with AIOKafkaProducer(bootstrap_servers=broker) as producer:
+                  for n in range(4):
+                      await producer.send_and_wait(topic, bytes([n]), partition=0)
+                  admin = AdminClient({"bootstrap.servers":broker})
+                  for f in admin.delete_records([CTP(topic,0,4)]).values():
+                      assert f.result(timeout=20).low_watermark == 4
+                  async with AIOKafkaConsumer(bootstrap_servers=broker,group_id=None,enable_auto_commit=False,auto_offset_reset="none") as c:
+                      c.assign([tp])
+                      async def seek_wait(targets):
+                          assert targets == {key:4}
+                          c.seek(tp,targets[key])
+                      async def earliest(*tps):
+                          return await c.beginning_offsets([tp])
+                      async def high(*tps):
+                          return await c.end_offsets([tp])
+                      a=SimpleNamespace(earliest_offsets=earliest,highwaters=high,seek_wait=seek_wait)
+                      r=Recovery(SimpleNamespace(conf=SimpleNamespace(stream_recovery_delay=0)),SimpleNamespace())
+                      r.active_offsets[key]=None
+                      await r._build_highwaters(a,{key},r.active_highwaters,"active")
+                      await r._build_offsets(a,{key},r.active_offsets,"active")
+                      await r._seek_offsets(a,{key},r.active_offsets,"active")
+                      assert not r.need_recovery()
+                      assert not await c.getmany(tp,timeout_ms=1000)
+                      await producer.send_and_wait(topic,b"next",partition=0)
+                      assert (await asyncio.wait_for(c.getone(tp),10)).offset == 4
+                      print("Empty partition [4,4) ready and first append read at 4")
+          asyncio.run(asyncio.wait_for(main(),60))
+          PY
