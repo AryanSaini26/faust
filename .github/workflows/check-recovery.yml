@@ -1,0 +1,43 @@
+name: Faust regression and suite
+on:
+  push:
+    branches: ['check-*']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      USE_CYTHON: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: 'requirements/**/*.txt'
+      - name: Install upstream test dependencies
+        run: |
+          pip install -q -r requirements/test.txt -r requirements/extras/ckafka.txt
+          pip install -q .
+      - name: Reproduce on base and verify fix
+        run: |
+          git restore --source=60a8b1eaa6c7045a4df9174a94f2e1e34fdc81ec -- faust/tables/base.py
+          status=0
+          python -m pytest tests/unit/tables/test_table.py -k 'tumbling_key_index_inherits_store_options' --no-cov -q --tb=short || status=$?
+          test "$status" = 1
+          git restore --source=HEAD -- faust/tables/base.py
+          python -m pytest tests/unit/tables/test_table.py -k 'tumbling_key_index_inherits_store_options' --no-cov -q --tb=short
+      - name: Test all upstream suites
+        if: always()
+        run: |
+          git restore --source=HEAD -- faust/tables/base.py
+          python -m pytest tests/unit tests/functional tests/integration tests/meticulous tests/regression -q --no-cov --tb=short
+      - name: Format and type checks
+        if: always()
+        run: scripts/check
+
