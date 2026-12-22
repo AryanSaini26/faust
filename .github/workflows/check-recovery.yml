@@ -26,12 +26,12 @@ jobs:
           pip install -q .
       - name: Reproduce on base and verify fix
         run: |
-          git restore --source=60a8b1eaa6c7045a4df9174a94f2e1e34fdc81ec -- faust/tables/recovery.py
+          git restore --source=d48ff39fedc4ca45cf760baeeb5d1bf796c6c860 -- faust/tables/recovery.py
           status=0
-          python -m pytest tests/unit/tables/test_recovery.py -k 'empty_changelog or standby_waits_for_offset_zero or empty_standby' --no-cov -q --tb=short || status=$?
+          python -m pytest tests/unit/tables/test_recovery.py -k 'standby_marker' --no-cov -q --tb=short || status=$?
           test "$status" = 1
           git restore --source=HEAD -- faust/tables/recovery.py
-          python -m pytest tests/unit/tables/test_recovery.py -k 'empty_changelog or standby_waits_for_offset_zero or empty_standby' --no-cov -q --tb=short
+          python -m pytest tests/unit/tables/test_recovery.py -k 'standby_marker' --no-cov -q --tb=short
       - name: Test all upstream suites
         if: always()
         run: |
