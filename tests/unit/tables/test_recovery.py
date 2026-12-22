@@ -375,6 +375,23 @@ class TestRecovery:
         await recovery._check_standby_positions()
         tables.on_standbys_ready.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_standby_marker_during_rebalance(self, *, recovery, tables):
+        app = Mock(consumer_generation_id=1)
+        recovery.app = app
+        recovery.standby_offsets[TP1] = 9
+        recovery.standby_highwaters[TP1] = 10
+        recovery.standbys_pending = True
+        tables.changelog_queue.empty.return_value = True
+
+        async def position(tp):
+            app.consumer_generation_id = 2
+            return 11
+
+        app.consumer.position = position
+        await recovery._check_standby_positions()
+        tables.on_standbys_ready.assert_not_called()
+
     def test_flush_buffers(self, *, recovery):
         recovery.buffers.update(
             {

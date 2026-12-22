@@ -907,11 +907,14 @@ class Recovery(Service):
     async def _check_standby_positions(self) -> None:
         # A transaction marker advances the consumer without producing an
         # event. Only check after two empty polls, as for active partitions.
+        generation = self.app.consumer_generation_id
         for tp, remaining in self.standby_remaining().items():
             if not remaining:
                 continue
             highwater = self.standby_highwaters[tp]
             position = await self.app.consumer.position(tp)
+            if generation != self.app.consumer_generation_id:
+                return
             # Position is the next offset, while highwater is inclusive.
             if position is None or position <= highwater:
                 return
