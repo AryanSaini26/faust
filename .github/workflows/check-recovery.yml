@@ -26,12 +26,12 @@ jobs:
           pip install -q .
       - name: Reproduce on base and verify fix
         run: |
-          git restore --source=60a8b1eaa6c7045a4df9174a94f2e1e34fdc81ec -- faust/tables/base.py
+          git restore --source=5be18fa05ace7e2f06658483f353ac213f5371a8 -- faust/tables/base.py
           status=0
-          python -m pytest tests/unit/tables/test_table.py -k 'tumbling_key_index_inherits_store_options' --no-cov -q --tb=short || status=$?
+          python -m pytest tests/unit/tables/test_table.py -k 'global_key_index_inherits_assignment' --no-cov -q --tb=short || status=$?
           test "$status" = 1
           git restore --source=HEAD -- faust/tables/base.py
-          python -m pytest tests/unit/tables/test_table.py -k 'tumbling_key_index_inherits_store_options' --no-cov -q --tb=short
+          python -m pytest tests/unit/tables/test_table.py -k 'global_key_index_inherits_assignment' --no-cov -q --tb=short
       - name: Test all upstream suites
         if: always()
         run: |
